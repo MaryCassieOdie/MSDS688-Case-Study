@@ -10,6 +10,35 @@ from . import config
 from .iucn import THREATENED
 
 
+# Direction of every metric in the comparison table: True = higher is better.
+HIGHER_IS_BETTER = {
+    "accuracy": True,
+    "top3_accuracy": True,
+    "macro_f1": True,
+    "threatened_recall": True,
+    "threatened_flag_recall": True,
+    "threatened_flag_precision": True,
+    "params_millions": False,
+    "train_minutes": False,
+    "ms_per_image": False,
+}
+
+
+def select_best(table: pd.DataFrame, metric: str, tiebreak: str | None = "threatened_recall") -> str:
+    """Return the index (model name) of the best row for ``metric``.
+
+    Each metric is sorted in its own direction (e.g. lowest ``ms_per_image``
+    wins), with ``tiebreak`` deciding exact ties. Pass the *validation* table:
+    choosing a model on the test set biases its reported test score upward.
+    """
+    if metric not in HIGHER_IS_BETTER:
+        raise ValueError(f"Unknown selection metric {metric!r}; choose one of {sorted(HIGHER_IS_BETTER)}")
+    keys = [metric] + ([tiebreak] if tiebreak and tiebreak != metric and tiebreak in table
+                         and tiebreak in HIGHER_IS_BETTER else [])
+    ranked = table.sort_values(keys, ascending=[not HIGHER_IS_BETTER[k] for k in keys], na_position="last")
+    return ranked.index[0]
+
+
 def summarize(name: str, y_true, probs, params: int, train_seconds: float, ms_per_image: float,
               class_names=config.CLASS_NAMES, iucn_codes: dict | None = None) -> dict:
     y_pred = probs.argmax(1)
