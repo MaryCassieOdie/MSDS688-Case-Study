@@ -281,7 +281,7 @@ print({CLASS_NAMES[k]: round(v, 2) for k, v in cw.items()})
 BACKBONES = ["EfficientNetB0", "ResNet50", "MobileNetV2"]
 RETRAIN = False  # set True to retrain even if a saved model exists
 
-results, histories, test_probs = [], {}, {}
+val_results, results, histories, test_probs = [], [], {}, {}
 for name in BACKBONES:
     print(f"\\n========== {name} ==========")
     prep = models.preprocess_fn(name)
@@ -301,17 +301,22 @@ for name in BACKBONES:
         model, history, seconds = models.train_two_phase(name, train_ds, val_ds, class_weight=cw)
         time_file.write_text(str(seconds))
 
-    y_true, probs = models.predict_dataset(model, test_ds)
     ms = models.inference_ms_per_image(model)
+    # Validation metrics drive model selection; test metrics are reported only.
+    val_y, val_p = models.predict_dataset(model, val_ds)
+    val_results.append(evaluation.summarize(name, val_y, val_p, model.count_params(), seconds, ms,
+                                            iucn_codes=iucn_codes))
+    y_true, probs = models.predict_dataset(model, test_ds)
     results.append(evaluation.summarize(name, y_true, probs, model.count_params(), seconds, ms,
                                         iucn_codes=iucn_codes))
     histories[name], test_probs[name] = history, (y_true, probs)
     np.savez(config.MODEL_DIR / f"{name}_test_predictions.npz", y_true=y_true, probs=probs)
 
-res = pd.DataFrame(results).set_index("model")
+val_res = pd.DataFrame(val_results).set_index("model")   # used to SELECT the model
+res = pd.DataFrame(results).set_index("model")           # used to REPORT performance
+val_res.to_csv(config.OUTPUT_DIR / "model_comparison_val.csv")
 res.to_csv(config.OUTPUT_DIR / "model_comparison.csv")
-res.style.format("{:.3f}").highlight_max(subset=["accuracy", "top3_accuracy", "macro_f1", "threatened_recall"],
-                                         color="#c7e9c0")
+pd.concat({"validation": val_res, "test": res}).round(3)
 '''),
     ("md", "## Learning curves"),
     ("code", '''
@@ -349,14 +354,29 @@ f1.style.format("{:.2f}").background_gradient(cmap="Greens", axis=None)
 ## Select the model used downstream
 The deployed system **recommends** species to human experts, and the costliest error is missing a
 threatened species. We therefore pick the model with the best **macro-F1**, breaking ties by
-**threatened recall**. Change `SELECTION_METRIC` to choose differently (e.g. `ms_per_image` for a
-mobile/field deployment, where MobileNetV2 is designed to shine).
+**threatened recall**.
+
+* **The choice is made on the validation split.** The test split is used only to report the chosen
+  model's performance. Choosing on test and then reporting test scores would make them optimistic.
+* **Each metric is ranked in its own direction:** higher is better for accuracy, F1, recall and
+  precision; lower is better for `ms_per_image`, `params_millions` and `train_minutes`. For example,
+  set `SELECTION_METRIC = "ms_per_image"` for a mobile/field deployment, where MobileNetV2 is designed
+  to shine.
+
+Options: `accuracy`, `top3_accuracy`, `macro_f1`, `threatened_recall`, `threatened_flag_recall`,
+`threatened_flag_precision`, `ms_per_image`, `params_millions`, `train_minutes`.
 '''),
     ("code", '''
 SELECTION_METRIC = "macro_f1"
-best = res.sort_values([SELECTION_METRIC, "threatened_recall"], ascending=False).index[0]
-(config.OUTPUT_DIR / "best_model.json").write_text(json.dumps({"backbone": best, "selected_by": SELECTION_METRIC}))
-print("Selected backbone:", best)
+best = evaluation.select_best(val_res, SELECTION_METRIC, tiebreak="threatened_recall")
+(config.OUTPUT_DIR / "best_model.json").write_text(json.dumps({
+    "backbone": best, "selected_by": SELECTION_METRIC, "selection_split": "val",
+    "val_score": float(val_res.loc[best, SELECTION_METRIC]),
+    "test_score": float(res.loc[best, SELECTION_METRIC]),
+}, indent=2))
+print(f"Selected backbone: {best}  (by validation {SELECTION_METRIC})")
+print(pd.DataFrame({"validation": val_res[SELECTION_METRIC], "test": res[SELECTION_METRIC]}).round(3))
+print(f"\\nReported (test) performance of {best}:")
 evaluation.per_class_report(*test_probs[best]).round(3)
 '''),
     ("md", '''
