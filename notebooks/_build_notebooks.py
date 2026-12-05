@@ -638,12 +638,203 @@ pd.DataFrame(rows).pivot_table(index="cell_deg", columns="recent_years", values=
 ]
 
 
+# =========================================================================== 05
+NB5 = [
+    ("md", '''
+# 05 - Does Grad-CAM land on the specimen?
+Notebook 03 shows heatmaps; this notebook **scores them automatically** across the test set.
+
+1. **Find the specimen.** iNaturalist has no bounding boxes, so an open-vocabulary detector
+   (**OWLv2**, prompted with *"a photo of a bee"*, *"a photo of a butterfly"*, ...) draws a box
+   around the insect. A small hand-labelled sample checks that the detector itself is right.
+2. **Score each heatmap against the box.**
+
+   | Metric | Meaning |
+   |---|---|
+   | Pointing game | Is the heatmap's hottest point inside the box? |
+   | Energy in box | Share of heatmap mass inside the box |
+   | Lift | Energy in box / box's share of the image - **1.0 = chance**, higher is better |
+   | IoU (top 20%) | Overlap of the hottest 20% of pixels with the box |
+3. **Occlusion test.** Hide the specimen (fill with the image's mean colour) and, separately, an
+   equal-size background patch. A model that relies on the insect loses far more confidence when
+   the insect is hidden. If it is *still correct* without the insect, it is using a shortcut
+   (e.g. the flower).
+
+> Needs PyTorch + `transformers` for the detector (preinstalled on Colab). Detections are cached
+> in `specimen_boxes.csv`, so the detector runs once per image.
+'''),
+    SETUP,
+    ("code", '''
+import json
+import numpy as np, pandas as pd, matplotlib.pyplot as plt
+from pollinator_id import dataset, models, gradcam, localization as loc
+from pollinator_id.config import CLASS_NAMES
+
+meta = pd.read_csv(config.METADATA_CSV)
+test = meta[meta.split == "test"].reset_index(drop=True)
+if config.LOCALIZATION_SAMPLE:  # lite mode: small stratified sample
+    per_class = max(1, config.LOCALIZATION_SAMPLE // len(CLASS_NAMES))
+    test = test.sample(frac=1, random_state=config.SEED).groupby("label").head(per_class).reset_index(drop=True)
+best = json.loads((config.OUTPUT_DIR / "best_model.json").read_text())["backbone"]
+loaded = {n: models.load_model(n) for n in models.BACKBONES if (config.MODEL_DIR / f"{n}.keras").exists()}
+print(len(test), "test images | models:", list(loaded), "| best:", best)
+
+def raw(fp):
+    return dataset.load_image(str(config.IMAGE_DIR / fp)).numpy()
+'''),
+    ("md", "## 1. Find the specimen"),
+    ("code", '''
+boxes = loc.detect_boxes(test)
+test = test.merge(boxes, on="filepath")
+print(f"specimen detected in {test.detected.mean():.0%} of {len(test)} images "
+      f"(score >= {config.DETECTOR_MIN_SCORE})")
+test.groupby("label").agg(detected=("detected", "mean"), median_box_area=("box_area", "median")).round(2)
+'''),
+    ("code", '''
+show = test[test.detected].sample(min(8, int(test.detected.sum())), random_state=1)
+fig, axes = plt.subplots(1, len(show), figsize=(2.6 * len(show), 3), squeeze=False)
+for ax, r in zip(axes[0], show.itertuples()):
+    img = raw(r.filepath).astype("uint8")
+    ax.imshow(img); loc.draw_box(ax, (r.x0, r.y0, r.x1, r.y1), img.shape[:2])
+    ax.set_title(f"{r.label.split()[1]}\\nscore {r.score:.2f}", fontsize=8); ax.axis("off")
+fig.suptitle("Detected specimen boxes (green)"); fig.tight_layout()
+fig.savefig(config.FIGURE_DIR / "specimen_boxes.png", dpi=130)
+'''),
+    ("md", '''
+### Check the detector against hand-drawn boxes (recommended once)
+The scores below are only as good as the boxes. To verify the detector:
+1. Run `loc.export_annotation_sample(test, n=100)`. It copies 100 test images into
+   `annotation_sample/` in the data folder.
+2. Upload them to <https://www.makesense.ai> (free, runs in the browser), choose *Object Detection*,
+   add one label `specimen`, and draw one box around the insect in each image.
+3. *Actions -> Export Annotations -> "Single CSV file"*; save it as `manual_boxes.csv` in the data
+   folder, then re-run this cell.
+
+Aim for a mean IoU of about 0.7 or more, with most images at IoU >= 0.5.
+'''),
+    ("code", '''
+if config.MANUAL_BOXES_CSV.exists():
+    manual = loc.load_manual_boxes()
+    det = loc.detect_boxes(manual.merge(meta[["filepath", "label"]], on="filepath"))
+    print(loc.validate_detector(det, manual))
+else:
+    print("No manual_boxes.csv yet - see the steps above. To start:")
+    print("    loc.export_annotation_sample(test, n=100)")
+'''),
+    ("md", "## 2. Score every heatmap against its specimen box"),
+    ("code", '''
+scored = test[test.detected].reset_index(drop=True)
+rows = []
+for name, m in loaded.items():
+    for r in scored.itertuples():
+        _, hm, idx, p = gradcam.explain(m, name, raw(r.filepath))
+        rows.append({"model": name, "filepath": r.filepath, "label": r.label,
+                     "pred": CLASS_NAMES[idx], "correct": CLASS_NAMES[idx] == r.label,
+                     "confidence": float(p[idx]),
+                     **loc.heatmap_metrics(hm, (r.x0, r.y0, r.x1, r.y1))})
+scores = pd.DataFrame(rows)
+scores.to_csv(config.OUTPUT_DIR / "gradcam_localization.csv", index=False)
+
+summary = scores.groupby("model").agg(
+    images=("filepath", "size"),
+    pointing_hit_rate=("pointing_hit", "mean"),
+    energy_in_box=("energy_in_box", "mean"),
+    chance_energy=("box_area", "mean"),   # what a uniform heatmap would score
+    median_lift=("lift", "median"),
+    iou_top20=("iou_top", "mean"),
+)
+summary.to_csv(config.OUTPUT_DIR / "gradcam_localization_summary.csv")
+summary.round(3)
+'''),
+    ("md", '''
+**Reading the table:** `energy_in_box` should be well above `chance_energy`, which is what a flat
+heatmap would score. Equivalently, `median_lift` should be well above 1. A model whose lift is close
+to 1 is looking at the whole image, not at the insect.
+'''),
+    ("code", '''
+# Do mistakes come from looking in the wrong place?
+scores.pivot_table(index="model", columns="correct", values=["pointing_hit", "lift"],
+                   aggfunc={"pointing_hit": "mean", "lift": "median"}).round(3)
+'''),
+    ("code", '''
+# Small specimens are hard to localize with a coarse Grad-CAM grid (7x7; 5x5 in lite mode).
+size_bins = pd.qcut(scores["box_area"], q=3, labels=False, duplicates="drop")
+scores["specimen_size"] = size_bins.map({0: "small", 1: "medium", 2: "large"})
+scores.pivot_table(index="model", columns="specimen_size", values="lift", aggfunc="median").round(2)
+'''),
+    ("code", '''
+per_species = (scores[scores.model == best].groupby("label")
+               .agg(pointing_hit_rate=("pointing_hit", "mean"), median_lift=("lift", "median"))
+               .reindex(CLASS_NAMES))
+ax = per_species["median_lift"].plot.barh(figsize=(8, 5), color="#4d9221")
+ax.axvline(1, ls="--", c="gray"); ax.invert_yaxis()
+ax.set_xlabel("median lift (1 = chance)"); ax.set_title(f"Grad-CAM focus on the specimen by species - {best}")
+plt.tight_layout(); plt.savefig(config.FIGURE_DIR / "gradcam_lift_by_species.png", dpi=150)
+per_species.round(2)
+'''),
+    ("md", "## 3. Occlusion test: does the model *depend* on the specimen?"),
+    ("code", '''
+occ = []
+for name, m in loaded.items():
+    prep = models.preprocess_fn(name)
+    for r in scored.itertuples():
+        occ.append({"model": name, "filepath": r.filepath, "label": r.label,
+                    **loc.occlusion_test(m, prep, raw(r.filepath), (r.x0, r.y0, r.x1, r.y1),
+                                         CLASS_NAMES.index(r.label))})
+occ = pd.DataFrame(occ)
+occ.to_csv(config.OUTPUT_DIR / "gradcam_occlusion.csv", index=False)
+right = occ[occ.correct_original]
+pd.DataFrame({
+    "mean_true_class_conf": occ.groupby("model").conf_original.mean(),
+    "drop_specimen_hidden": occ.groupby("model").drop_specimen.mean(),
+    "drop_background_hidden": occ.groupby("model").drop_background.mean(),
+    "still_correct_without_specimen": right.groupby("model").still_correct_specimen_hidden.mean(),
+}).round(3)
+'''),
+    ("md", '''
+**Reading the table:** `drop_specimen_hidden` should be much larger than `drop_background_hidden`.
+`still_correct_without_specimen` is the share of correctly classified images that stay correct when
+the insect is hidden. Some of that can be legitimate context, such as a host plant or a typical
+habitat, but a high value means the model is leaning on shortcuts rather than on the bee.
+'''),
+    ("md", "## 4. Images to review: weakest focus on the specimen (best model)"),
+    ("code", '''
+worst = scores[scores.model == best].nsmallest(6, "lift")
+worst.to_csv(config.OUTPUT_DIR / "gradcam_review_flags.csv", index=False)
+box_of = scored.set_index("filepath")[loc.BOX_COLS]
+fig, axes = plt.subplots(2, len(worst), figsize=(2.7 * len(worst), 6), squeeze=False)
+for j, r in enumerate(worst.itertuples()):
+    img = raw(r.filepath)
+    ov, *_ = gradcam.explain(loaded[best], best, img)
+    b = tuple(box_of.loc[r.filepath])
+    axes[0, j].imshow(img.astype("uint8")); loc.draw_box(axes[0, j], b, img.shape[:2])
+    axes[0, j].set_title(r.label.split()[1], fontsize=8)
+    axes[1, j].imshow(ov); loc.draw_box(axes[1, j], b, img.shape[:2])
+    axes[1, j].set_title(f"pred {r.pred.split()[1]} | lift {r.lift:.2f}", fontsize=8,
+                         color="tab:green" if r.correct else "tab:red")
+for a in axes.ravel(): a.axis("off")
+fig.suptitle(f"Lowest-lift images - {best} (green box = detected specimen)")
+fig.tight_layout(); fig.savefig(config.FIGURE_DIR / "gradcam_review_flags.png", dpi=130)
+'''),
+    ("md", '''
+### Discussion prompts
+* Which backbone focuses most on the specimen (highest lift and pointing-game hit rate)? Is that
+  also the most accurate model from notebook 02?
+* Are wrong predictions associated with low lift, meaning the model looked in the wrong place?
+* Which species have the weakest focus? Are those the species with high
+  `still_correct_without_specimen`, suggesting a shortcut such as a host flower?
+* Limitations: detector errors (check with manual boxes), coarse heatmaps for small insects, and
+  only one box per image (the highest-scoring specimen).
+'''),
+]
+
 if __name__ == "__main__":
     for fname, cells in [
         ("01_data_collection_eda.ipynb", NB1),
         ("02_model_comparison.ipynb", NB2),
         ("03_gradcam_explainability.ipynb", NB3),
         ("04_identification_and_conservation.ipynb", NB4),
+        ("05_gradcam_localization.ipynb", NB5),
     ]:
         (HERE / fname).write_text(json.dumps(nb(cells), indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
         print("wrote", fname)

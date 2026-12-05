@@ -8,4 +8,6 @@ matplotlib
 pillow
 requests
 folium                # optional: interactive priority map
+torch                 # notebook 05 only: specimen detector (CPU build is fine locally)
+transformers          # notebook 05 only: OWLv2 open-vocabulary detector
 jupyter

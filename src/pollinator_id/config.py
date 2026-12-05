@@ -66,6 +66,8 @@ IMAGE_DIR = DATA_DIR / "images"
 METADATA_CSV = DATA_DIR / "metadata.csv"
 IUCN_CSV = DATA_DIR / "iucn_status.csv"
 OCCURRENCES_CSV = DATA_DIR / "occurrences.csv"   # coordinates-only sample for the rule engine
+SPECIMEN_BOXES_CSV = DATA_DIR / "specimen_boxes.csv"  # detector boxes for Grad-CAM localization
+MANUAL_BOXES_CSV = DATA_DIR / "manual_boxes.csv"      # optional hand-drawn boxes (detector check)
 OUTPUT_DIR = _dir("PROJECT_OUTPUT_DIR", REPO_ROOT / "outputs")
 MODEL_DIR = OUTPUT_DIR / "models"
 FIGURE_DIR = OUTPUT_DIR / "figures"
@@ -81,11 +83,16 @@ OCC_YEARS_BACK      = 4          if LITE else 14    # occurrence sample covers t
 OCC_PER_YEAR        = 50         if LITE else 200   # occurrence records per species per year
 NEEDS_ID_SAMPLE     = 12         if LITE else 60    # unidentified observations to triage
 GRADCAM_SAMPLE      = 20         if LITE else 120   # test images for the attention check
+LOCALIZATION_SAMPLE = 24         if LITE else None  # test images scored vs. specimen boxes (None = all)
 
 PHOTO_LICENSES = "cc0,cc-by,cc-by-nc"  # only openly licensed photos are used
 PHOTO_SIZE = "medium"           # iNaturalist size: square(75) small(240) medium(500) large(1024)
 SPLIT_FRACTIONS = (0.70, 0.15, 0.15)  # train / val / test
 SEED = 42
+
+# Specimen detector for Grad-CAM localization scoring (notebook 05).
+DETECTOR_MODEL = "google/owlv2-base-patch16-ensemble"
+DETECTOR_MIN_SCORE = 0.15        # boxes below this confidence count as "not detected"
 
 # Polite client identification for iNaturalist (no personal data).
 USER_AGENT = "MSDS688-pollinator-case-study/1.0 (educational project)"

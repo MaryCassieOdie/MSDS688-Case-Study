@@ -46,6 +46,7 @@ To change the scope, edit `SPECIES` in `src/pollinator_id/config.py`.
 | Focus on a category of endangered species (pollinators) | `src/pollinator_id/config.py` |
 | Rule-based system recommending conservation locations | `notebooks/04_...ipynb`, `src/pollinator_id/conservation_rules.py` |
 | Explainability with Grad-CAM | `notebooks/03_gradcam_explainability.ipynb`, `src/pollinator_id/gradcam.py` |
+| Automatic check that Grad-CAM lands on the specimen | `notebooks/05_gradcam_localization.ipynb`, `src/pollinator_id/localization.py` |
 
 ## Project layout
 ```
@@ -54,9 +55,10 @@ notebooks/
   02_model_comparison.ipynb             train + evaluate 3 backbones, select best
   03_gradcam_explainability.ipynb       heatmaps, error analysis, attention-on-subject check
   04_identification_and_conservation.ipynb   Needs-ID triage + rule-based recommendations
+  05_gradcam_localization.ipynb         score heatmaps against detected specimen boxes; occlusion test
   _build_notebooks.py                   source the .ipynb files are generated from
 scripts/
-  run_lite.py            run notebooks 01-04 headlessly in lite (CPU test) mode
+  run_lite.py            run notebooks 01-05 headlessly in lite (CPU test) mode
 src/pollinator_id/
   config.py              species list, paths, hyperparameters, full/lite settings
   inaturalist.py         rate-limited iNaturalist API client and downloader
@@ -65,6 +67,7 @@ src/pollinator_id/
   models.py              backbone registry, two-phase transfer learning
   evaluation.py          metrics (macro-F1, top-3, threatened recall), plots
   gradcam.py             Grad-CAM heatmaps and galleries
+  localization.py        specimen detection (OWLv2), heatmap-vs-box metrics, occlusion test
   inference.py           image -> species -> IUCN status, Needs-ID triage queue
   conservation_rules.py  rule engine, species-specific recommendations, maps
 data/      (created at run time, git-ignored) images, metadata, IUCN table, occurrences
@@ -77,12 +80,12 @@ outputs/   (created at run time, git-ignored) models, figures, result tables
    project folder to `My Drive/MSDS688-Case-Study` and set `REPO_DIR` in the first cell to that path.
 2. Open each notebook in Colab (**File > Open notebook > GitHub**) and select a GPU runtime:
    **Runtime > Change runtime type > T4 GPU**.
-3. Run the notebooks in order, 01 to 04. Each one starts by mounting Google Drive. Data and
+3. Run the notebooks in order, 01 to 05. Each one starts by mounting Google Drive. Data and
    outputs go to `My Drive/MSDS688-Case-Study/`, so a runtime reset loses nothing, and finished
    steps such as downloads and trained models are reused on re-runs.
 
 Approximate run times on a T4: 01 takes about 10 minutes (API calls and about 4,800 image
-downloads). 02 takes 30 to 45 minutes for all three models. 03 and 04 take a few minutes each.
+downloads). 02 takes 30 to 45 minutes for all three models. 03 and 04 take a few minutes each. 05 takes about 5–10 minutes (the detector runs once per test image and is cached).
 
 **Optional: official IUCN API.** Without a token, Red List categories come from the global IUCN
 assessments that iNaturalist mirrors. To query IUCN directly, request a free token at
@@ -110,7 +113,7 @@ Install the dependencies once (Python 3.10 to 3.12):
 ```bash
 pip install -r requirements.txt
 ```
-Run all four notebooks headlessly. `--clean` starts from scratch, and the executed notebooks
+Run all the notebooks headlessly. `--clean` starts from scratch, and the executed notebooks
 are saved to `outputs_lite/executed/`:
 ```bash
 python scripts/run_lite.py --clean
